@@ -1,3 +1,14 @@
+# v0.4.1
+
+- Soundness fix: `Bump` returns memory from its inners. This makes it unsound
+  to implement `Allocator` for the type itself as it can be moved when it's a
+  value of an allocator field itself. Now, `Allocator` is only implemented for
+  references to a `Bump`. The same applies to `BumpSlice`.
+
+  With the `alloc` feature, the crate now also provides an implementation of
+  `Allocator` for `Box<Bump<T>, A>` etc. That followed previously from a
+  generic implementation for `Box<A>` that no longer applies.
+
 # v0.4.0
 
 Structural:
