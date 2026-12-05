@@ -9,7 +9,68 @@ use core::{
     ptr::NonNull,
 };
 
-unsafe impl<T> Allocator for Bump<T> {
+/// Safety: See `BumpView<'_>`.
+///
+/// All such are disjoint regions of memory unless `Bump::clear(&mut self)` is called which also
+/// invalidates the blocks and is thus okay. Since any value of `Bump<T>` has size at most
+/// `isize::MAX`, it's certified to be a well-formed type by it having a value of itself created,
+/// this applies to all regions inside it, too.
+unsafe impl<T> Allocator for &'_ Bump<T> {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Allocator::allocate(&self.as_view(), layout)
+    }
+
+    /// Safety:
+    ///
+    /// Does not invalidate any pointers.
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+
+    /// Safety by case distinction:
+    ///
+    /// If the old region is suitable for the new layout (that is, its alignment is proper), it is
+    /// returned and the return value is current allocated, as follows from the caller requirements.
+    ///
+    /// If the old region is not suitable for the layout, a new region is created as if by
+    /// `allocate`. On success its contents are that of overlap of the old region.
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // Safety: passing along requirements. These two allocators serve the same allocations, a
+        // property we permit for these two of our own types.
+        unsafe { Allocator::shrink(&self.as_view(), ptr, old_layout, new_layout) }
+    }
+}
+
+#[cfg(feature = "alloc")]
+unsafe impl<T, A> Allocator for alloc::boxed::Box<Bump<T>, A>
+where
+    A: Allocator,
+{
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Allocator::allocate(&self.as_ref(), layout)
+    }
+
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // Safety: passing along requirements. These two allocators serve the same allocations, a
+        // property we permit for these two of our own types.
+        unsafe { Allocator::shrink(&self.as_ref(), ptr, old_layout, new_layout) }
+    }
+}
+
+/// Safety: See `BumpView<'_>`.
+///
+/// You can not construct a value to `BumpSlice`.
+unsafe impl Allocator for &'_ BumpSlice {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         Allocator::allocate(&self.as_view(), layout)
     }
@@ -28,9 +89,13 @@ unsafe impl<T> Allocator for Bump<T> {
     }
 }
 
-unsafe impl Allocator for BumpSlice {
+#[cfg(feature = "alloc")]
+unsafe impl<A> Allocator for alloc::boxed::Box<BumpSlice, A>
+where
+    A: Allocator,
+{
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        Allocator::allocate(&self.as_view(), layout)
+        Allocator::allocate(&self.as_ref(), layout)
     }
 
     unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
@@ -43,10 +108,16 @@ unsafe impl Allocator for BumpSlice {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // Safety: passing along requirements. These two allocators serve the same allocations, a
         // property we permit for these two of our own types.
-        unsafe { Allocator::shrink(&self.as_view(), ptr, old_layout, new_layout) }
+        unsafe { Allocator::shrink(&self.as_ref(), ptr, old_layout, new_layout) }
     }
 }
 
+/// Safety:
+///
+/// The currently allocated blocks, pointers passed via `allocate`, all point into the viewed region
+/// which is valid at least until the shared reference expires.
+///
+/// To the best of my knowledge the methods are free of panics.
 unsafe impl Allocator for BumpView<'_> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         let len = layout.size();
@@ -66,13 +137,24 @@ unsafe impl Allocator for BumpView<'_> {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // Safety: Caller guarantees `ptr` was allocated from `self` (or equivalent, for transitive
         // use of this) which requires it to be valid and described by `old_layout`.
-        unsafe { shrink_in_place(ptr, old_layout, new_layout) }
+        match unsafe { shrink_in_place(ptr, old_layout, new_layout) } {
+            Some(new_ptr) => Ok(new_ptr),
+            None => {
+                let dst = self.allocate(new_layout)?;
+                // Safety: `dst` is a valid allocation of at least `new_layout.size()` bytes, and
+                // `ptr` is a valid for `old_layout`. Per caller requirements `new_layout.size() <=
+                // old_layout.size()`. We never deallocate the old allocation, we just consume its
+                // ownership back into the arena.
+                unsafe { ptr.copy_to_nonoverlapping(dst.cast(), new_layout.size()) };
+                Ok(dst)
+            }
+        }
     }
 }
 
-unsafe impl<T> Allocator for unsync::Bump<T> {
+unsafe impl<T> Allocator for &'_ unsync::Bump<T> {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-        <unsync::BumpSlice as Allocator>::allocate(self, layout)
+        <&'_ unsync::BumpSlice as Allocator>::allocate(&(self as &unsync::BumpSlice), layout)
     }
 
     unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
@@ -85,11 +167,41 @@ unsafe impl<T> Allocator for unsync::Bump<T> {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // Safety: passing along requirements. These two allocators serve the same allocations, a
         // property we permit for these two of our own types.
-        unsafe { <unsync::BumpSlice as Allocator>::shrink(self, ptr, old_layout, new_layout) }
+        unsafe {
+            <&'_ unsync::BumpSlice as Allocator>::shrink(
+                &(self as &unsync::BumpSlice),
+                ptr,
+                old_layout,
+                new_layout,
+            )
+        }
     }
 }
 
-unsafe impl Allocator for unsync::BumpSlice {
+#[cfg(feature = "alloc")]
+unsafe impl<T, A> Allocator for alloc::boxed::Box<unsync::Bump<T>, A>
+where
+    A: Allocator,
+{
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Allocator::allocate(&self.as_ref(), layout)
+    }
+
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // Safety: passing along requirements. These two allocators serve the same allocations, a
+        // property we permit for these two of our own types.
+        unsafe { Allocator::shrink(&self.as_ref(), ptr, old_layout, new_layout) }
+    }
+}
+
+unsafe impl Allocator for &'_ unsync::BumpSlice {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
         let len = layout.size();
         match self.alloc(layout) {
@@ -108,7 +220,41 @@ unsafe impl Allocator for unsync::BumpSlice {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // Safety: Caller guarantees `ptr` was allocated from `self` (or equivalent, for transitive
         // use of this) which requires it to be valid and described by `old_layout`.
-        unsafe { shrink_in_place(ptr, old_layout, new_layout) }
+        match unsafe { shrink_in_place(ptr, old_layout, new_layout) } {
+            Some(new_ptr) => Ok(new_ptr),
+            None => {
+                let dst = self.allocate(new_layout)?;
+                // Safety: `dst` is a valid allocation of at least `new_layout.size()` bytes, and
+                // `ptr` is a valid for `old_layout`. Per caller requirements `new_layout.size() <=
+                // old_layout.size()`. We never deallocate the old allocation, we just consume its
+                // ownership back into the arena.
+                unsafe { ptr.copy_to_nonoverlapping(dst.cast(), new_layout.size()) };
+                Ok(dst)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+unsafe impl<A> Allocator for alloc::boxed::Box<unsync::BumpSlice, A>
+where
+    A: Allocator,
+{
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        Allocator::allocate(&self.as_ref(), layout)
+    }
+
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // Safety: passing along requirements. These two allocators serve the same allocations, a
+        // property we permit for these two of our own types.
+        unsafe { Allocator::shrink(&self.as_ref(), ptr, old_layout, new_layout) }
     }
 }
 
@@ -118,10 +264,9 @@ unsafe fn shrink_in_place(
     ptr: NonNull<u8>,
     old_layout: Layout,
     new_layout: Layout,
-) -> Result<NonNull<[u8]>, AllocError> {
+) -> Option<NonNull<[u8]>> {
     debug_assert!(new_layout.size() <= old_layout.size());
     let len = new_layout.size();
-
     let offset = ptr.align_offset(new_layout.align());
 
     if offset > 0 {
@@ -131,7 +276,7 @@ unsafe fn shrink_in_place(
             .is_none_or(|n| n < len)
         {
             // Won't fit in-place. Sorry.
-            return Err(AllocError);
+            return None;
         }
 
         // Safety: in-bounds as we just verified that old layout has at least as many bytes as
@@ -141,12 +286,10 @@ unsafe fn shrink_in_place(
         // Safety: just verified that layout has at least `len` bytes after the offset so `dst`
         // also has provenance according to the caller's requirements.
         unsafe { ptr.copy_to(dst, len) };
-        dst
+        Some(NonNull::slice_from_raw_parts(dst, len))
     } else {
-        ptr
-    };
-
-    Ok(NonNull::slice_from_raw_parts(ptr, len))
+        Some(NonNull::slice_from_raw_parts(ptr, len))
+    }
 }
 
 /// Wrapper around an allocator, that gathers stats about the underlying store while allocating.
