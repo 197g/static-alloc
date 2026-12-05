@@ -137,7 +137,18 @@ unsafe impl Allocator for BumpView<'_> {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // Safety: Caller guarantees `ptr` was allocated from `self` (or equivalent, for transitive
         // use of this) which requires it to be valid and described by `old_layout`.
-        unsafe { shrink_in_place(ptr, old_layout, new_layout) }
+        match unsafe { shrink_in_place(ptr, old_layout, new_layout) } {
+            Some(new_ptr) => Ok(new_ptr),
+            None => {
+                let dst = self.allocate(new_layout)?;
+                // Safety: `dst` is a valid allocation of at least `new_layout.size()` bytes, and
+                // `ptr` is a valid for `old_layout`. Per caller requirements `new_layout.size() <=
+                // old_layout.size()`. We never deallocate the old allocation, we just consume its
+                // ownership back into the arena.
+                unsafe { ptr.copy_to_nonoverlapping(dst.cast(), new_layout.size()) };
+                Ok(dst)
+            }
+        }
     }
 }
 
@@ -209,7 +220,18 @@ unsafe impl Allocator for &'_ unsync::BumpSlice {
     ) -> Result<NonNull<[u8]>, AllocError> {
         // Safety: Caller guarantees `ptr` was allocated from `self` (or equivalent, for transitive
         // use of this) which requires it to be valid and described by `old_layout`.
-        unsafe { shrink_in_place(ptr, old_layout, new_layout) }
+        match unsafe { shrink_in_place(ptr, old_layout, new_layout) } {
+            Some(new_ptr) => Ok(new_ptr),
+            None => {
+                let dst = self.allocate(new_layout)?;
+                // Safety: `dst` is a valid allocation of at least `new_layout.size()` bytes, and
+                // `ptr` is a valid for `old_layout`. Per caller requirements `new_layout.size() <=
+                // old_layout.size()`. We never deallocate the old allocation, we just consume its
+                // ownership back into the arena.
+                unsafe { ptr.copy_to_nonoverlapping(dst.cast(), new_layout.size()) };
+                Ok(dst)
+            }
+        }
     }
 }
 
@@ -242,10 +264,9 @@ unsafe fn shrink_in_place(
     ptr: NonNull<u8>,
     old_layout: Layout,
     new_layout: Layout,
-) -> Result<NonNull<[u8]>, AllocError> {
+) -> Option<NonNull<[u8]>> {
     debug_assert!(new_layout.size() <= old_layout.size());
     let len = new_layout.size();
-
     let offset = ptr.align_offset(new_layout.align());
 
     if offset > 0 {
@@ -255,7 +276,7 @@ unsafe fn shrink_in_place(
             .is_none_or(|n| n < len)
         {
             // Won't fit in-place. Sorry.
-            return Err(AllocError);
+            return None;
         }
 
         // Safety: in-bounds as we just verified that old layout has at least as many bytes as
@@ -265,12 +286,10 @@ unsafe fn shrink_in_place(
         // Safety: just verified that layout has at least `len` bytes after the offset so `dst`
         // also has provenance according to the caller's requirements.
         unsafe { ptr.copy_to(dst, len) };
-        dst
+        Some(NonNull::slice_from_raw_parts(dst, len))
     } else {
-        ptr
-    };
-
-    Ok(NonNull::slice_from_raw_parts(ptr, len))
+        Some(NonNull::slice_from_raw_parts(ptr, len))
+    }
 }
 
 /// Wrapper around an allocator, that gathers stats about the underlying store while allocating.
