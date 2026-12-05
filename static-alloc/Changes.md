@@ -8,6 +8,10 @@
   With the `alloc` feature, the crate now also provides an implementation of
   `Allocator` for `Box<Bump<T>, A>` etc. That followed previously from a
   generic implementation for `Box<A>` that no longer applies.
+- Soundness fix: `Allocator::shrink` implementations return a valid pointer
+  when the new layout has a larger alignment than the old allocation.
+  Previously it would always return a pointer to the old base address. The
+  allocator now also handles cases where shrinking can not happen in-place.
 
 # v0.4.0
 

@@ -122,7 +122,7 @@ fn shrink_and_align_up() {
     *boxed = 1;
 
     let (ptr, allocator) = Box::into_raw_with_allocator(boxed);
-    assert_eq!(ptr.align_offset(8), 7, "Allocator should align to 8");
+    assert_eq!(ptr.align_offset(8), 7, "Allocator should unalign to 8");
 
     let ptr = core::ptr::NonNull::new(ptr).expect("Allocator should not return null");
     let new_layout = Layout::from_size_align(1, 8).unwrap();
@@ -144,4 +144,58 @@ fn shrink_and_align_up() {
 
     let boxed = unsafe { new_ptr.as_mut() };
     assert_eq!(*boxed, 1, "Allocator must preserve contents when shrinking");
+}
+
+#[test]
+fn shrink_and_align_inplace() {
+    let storage = unsync::Bump::<[u8; 64]>::uninit();
+
+    // Cause an allocation that ensures the next align-1 will not be aligned to 8.
+    let (base, _) = Box::into_raw_with_allocator(Box::new_in(0u8, &storage));
+    let mut v = Vec::<u8, _>::new_in(&storage);
+
+    // The alignment offset is from the `base` itself but `v` starts at the next byte after it, so
+    // if we extend it by that many bytes we are unaligned exactly 1 after that alignment.
+    v.try_reserve_exact(base.align_offset(8))
+        .expect("Allocator should have enough space to reserve");
+
+    let mut boxed = Box::new_in([0u8; 8], &storage);
+    *boxed = [0, 1, 2, 3, 4, 5, 6, 7];
+    let old_layout = Layout::for_value(boxed.as_ref());
+
+    let (ptr, allocator) = Box::into_raw_with_allocator(boxed);
+    assert_ne!(ptr.align_offset(8), 0, "Allocator should unalign to 8");
+
+    let ptr = core::ptr::NonNull::new(ptr)
+        .expect("Allocator should not return null")
+        .cast::<u8>();
+    // We know the exact alignment offset to align `4` is exactly `3` bytes, shrinking this
+    // allocation by at least that number ensures it can be done in-place.
+    let new_layout = Layout::from_size_align(4, 4).unwrap();
+
+    let old_addr = ptr.as_ptr().addr();
+    let mut new_ptr =
+        // There is no stable function to do this for us.
+        unsafe { std::alloc::Allocator::shrink(&allocator, ptr, old_layout, new_layout) }
+            .expect("Allocator shrinks in place, we have enough room");
+
+    assert_eq!(
+        new_ptr.cast::<u8>().align_offset(4),
+        0,
+        "Allocator must align to 8"
+    );
+
+    assert_eq!(
+        new_ptr.as_ptr().addr(),
+        old_addr + 3,
+        "Allocator must shrink in place"
+    );
+
+    let boxed = unsafe { new_ptr.as_mut() };
+
+    assert_eq!(
+        *boxed,
+        [0, 1, 2, 3],
+        "Allocator must preserve contents when shrinking"
+    );
 }
