@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-	"alloc-traits",
+	"alloc-traits", "budget-alloc",
 	"exit-stack",
 	"fill",
 	"same-alloc",

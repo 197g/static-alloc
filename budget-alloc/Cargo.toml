@@ -1,0 +1,19 @@
+[package]
+name = "budget-alloc"
+version = "0.1.0"
+description = "Allocators with a limited budget"
+edition = "2024"
+documentation = "https://docs.rs/budget-alloc"
+categories = ["embedded", "memory-management", "no-std"]
+rust-version = "1.100"
+
+authors.workspace = true
+license.workspace = true
+readme = "Readme.md"
+repository.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+portable-atomic = { version = "1", optional = true, default-features = false }
