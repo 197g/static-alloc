@@ -1,6 +1,7 @@
 #![no_std]
 extern crate alloc;
 
+#[cfg(not(feature = "portable-atomic"))]
 mod sync {
     pub(crate) use core::sync::atomic::AtomicUsize;
 }
@@ -32,6 +33,11 @@ impl Account {
             account: self,
             alloc: a,
         }
+    }
+
+    /// Load a snapshot of the remaining budget.
+    pub fn fetch_remaining(&self) -> usize {
+        self.budget.ctr.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 
