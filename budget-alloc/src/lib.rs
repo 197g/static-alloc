@@ -10,7 +10,7 @@
 //!
 //! ## Usage
 //!
-//! TBD.
+//! See [`docs`] for details.
 //!
 //! ## Non-goals and Goals
 //!
@@ -22,6 +22,8 @@
 //! but not take an `Allocator` argument (or not the one we have). In such cases the approach may be
 //! defining a constant limit up-front and enforcing it with an [`Account::guard`].
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(missing_docs)]
 extern crate alloc;
 
 #[cfg(not(feature = "portable-atomic"))]
@@ -32,6 +34,16 @@ mod sync {
 #[cfg(feature = "portable-atomic")]
 mod sync {
     pub(crate) use portable_atomic::AtomicUsize;
+}
+
+/// A module with standalone guides and documentation.
+#[cfg(doc)]
+#[cfg_attr(docsrs, doc(cfg(doc)))]
+pub mod docs {
+    /// The Readme markdown file from the crate.
+    ///
+    #[doc = include_str!("../Readme.md")]
+    pub const README: () = {};
 }
 
 use core::{
@@ -196,6 +208,8 @@ impl<A> AccountAlloc<A> {
     /// You can generally not acquire a mutable reference. This method helps you retain the account
     /// for sharing it to another allocator, linking the budgets, or reserving some bytes without
     /// making an actual allocation.
+    ///
+    /// [`Vec::allocator`]: alloc::vec::Vec::allocator
     pub fn account(&self) -> &Account {
         &self.account
     }
@@ -264,13 +278,33 @@ impl BudgetInner {
 
 /// A designation of an allocation budget.
 ///
-/// The shared equivalent is [`Account`].
+/// After the definition of the budgeted bytes, this can be turned into an [`Account`], a shared
+/// and synchronized handle that can be attached to an allocator or used by itself. This is
+/// a build, use [`Self::into_account`] when ready.
+///
+/// Creating a budget allocates the budget tracking state as a small value in an
+/// [`Arc`](`alloc::sync::Arc`). It will always use the global allocator for this. All further
+/// operations, including on the [`Account`]  only increment and decrement its reference counts but
+/// do not allocate themselves except for deallocating the `Arc` when the last handle is dropped.
+///
+/// ## Usage
+///
+/// ```
+/// use budget_alloc::Budget;
+///
+/// let account = Budget::new(1 << 10).into_account();
+/// assert_eq!(account.fetch_remaining(), 1 << 10);
+/// ```
 pub struct Budget {
     /// An *owned* `Arc`.
     inner: Arc<BudgetInner>,
 }
 
 impl Budget {
+    /// Create a budget with an initial number of bytes.
+    ///
+    /// This will allocate a small number of bytes with the global allocator. No further bytes are
+    /// allocate with later methods unless explicitly indicated.
     pub fn new(ctr: usize) -> Self {
         Self {
             inner: Arc::new(BudgetInner {
@@ -279,6 +313,7 @@ impl Budget {
         }
     }
 
+    /// Modify the budgeted number of bytes.
     pub fn get_mut(&mut self) -> &mut usize {
         let ctr = &mut Arc::get_mut(&mut self.inner)
             .expect("Budget is always unshared")
@@ -294,10 +329,10 @@ impl Budget {
 
 /// A total byte requirement for values, internalizes overflows until allocations.
 ///
-/// This is complementary to [`Layout`](`core::mem::Layout`), which describes the layout of a value
-/// that can be allocated. Constructing a layout is a fallible operation: the Rust language requires
-/// that allocations _padded to their alignment_ fit into `isize::MAX` bytes (so at most half the
-/// address space) and many combinators can overflow this limit.  Especially for budgeting
+/// This is complementary to [`Layout`](`core::alloc::Layout`), which describes the layout of a
+/// value that can be allocated. Constructing a layout is a fallible operation: the Rust language
+/// requires that allocations _padded to their alignment_ fit into `isize::MAX` bytes (so at most
+/// half the address space) and many combinators can overflow this limit.  Especially for budgeting
 /// allocators we intend to treat any violations as simple allocation errors, not a separate error
 /// path, as they present just another way of requesting too many resources. Handling the size is
 /// however somewhat subtle.
@@ -311,7 +346,7 @@ impl Budget {
 ///
 /// ## Design notes
 ///
-/// We strictly design this after [`core::mem::Layout`]. Since that takes `&self` arguments on its
+/// We strictly design this after [`core::alloc::Layout`]. Since that takes `&self` arguments on its
 /// methods, we do as well despite mostly having copy operations.
 #[derive(Clone, Copy)]
 #[must_use = "This value is inert. The combinators return a new result and do not modify `self`."]
