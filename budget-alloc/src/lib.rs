@@ -10,7 +10,7 @@
 //!
 //! ## Usage
 //!
-//! TBD.
+//! See [`docs`] for details.
 //!
 //! ## Non-goals and Goals
 //!
@@ -22,6 +22,7 @@
 //! but not take an `Allocator` argument (or not the one we have). In such cases the approach may be
 //! defining a constant limit up-front and enforcing it with an [`Account::guard`].
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 extern crate alloc;
 
 #[cfg(not(feature = "portable-atomic"))]
@@ -32,6 +33,14 @@ mod sync {
 #[cfg(feature = "portable-atomic")]
 mod sync {
     pub(crate) use portable_atomic::AtomicUsize;
+}
+
+/// A module with standalone guides and documentation.
+#[cfg(doc)]
+#[cfg_attr(docsrs, doc(cfg(doc)))]
+pub mod docs {
+    #[doc = include_str!("../Readme.md")]
+    pub const README: () = {};
 }
 
 use core::{
@@ -196,6 +205,8 @@ impl<A> AccountAlloc<A> {
     /// You can generally not acquire a mutable reference. This method helps you retain the account
     /// for sharing it to another allocator, linking the budgets, or reserving some bytes without
     /// making an actual allocation.
+    ///
+    /// [`Vec::allocator`]: alloc::vec::Vec::allocator
     pub fn account(&self) -> &Account {
         &self.account
     }
@@ -294,10 +305,10 @@ impl Budget {
 
 /// A total byte requirement for values, internalizes overflows until allocations.
 ///
-/// This is complementary to [`Layout`](`core::mem::Layout`), which describes the layout of a value
-/// that can be allocated. Constructing a layout is a fallible operation: the Rust language requires
-/// that allocations _padded to their alignment_ fit into `isize::MAX` bytes (so at most half the
-/// address space) and many combinators can overflow this limit.  Especially for budgeting
+/// This is complementary to [`Layout`](`core::alloc::Layout`), which describes the layout of a
+/// value that can be allocated. Constructing a layout is a fallible operation: the Rust language
+/// requires that allocations _padded to their alignment_ fit into `isize::MAX` bytes (so at most
+/// half the address space) and many combinators can overflow this limit.  Especially for budgeting
 /// allocators we intend to treat any violations as simple allocation errors, not a separate error
 /// path, as they present just another way of requesting too many resources. Handling the size is
 /// however somewhat subtle.
@@ -311,7 +322,7 @@ impl Budget {
 ///
 /// ## Design notes
 ///
-/// We strictly design this after [`core::mem::Layout`]. Since that takes `&self` arguments on its
+/// We strictly design this after [`core::alloc::Layout`]. Since that takes `&self` arguments on its
 /// methods, we do as well despite mostly having copy operations.
 #[derive(Clone, Copy)]
 #[must_use = "This value is inert. The combinators return a new result and do not modify `self`."]
