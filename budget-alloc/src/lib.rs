@@ -23,6 +23,7 @@
 //! defining a constant limit up-front and enforcing it with an [`Account::guard`].
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(missing_docs)]
 extern crate alloc;
 
 #[cfg(not(feature = "portable-atomic"))]
@@ -39,6 +40,8 @@ mod sync {
 #[cfg(doc)]
 #[cfg_attr(docsrs, doc(cfg(doc)))]
 pub mod docs {
+    /// The Readme markdown file from the crate.
+    ///
     #[doc = include_str!("../Readme.md")]
     pub const README: () = {};
 }
@@ -275,13 +278,33 @@ impl BudgetInner {
 
 /// A designation of an allocation budget.
 ///
-/// The shared equivalent is [`Account`].
+/// After the definition of the budgeted bytes, this can be turned into an [`Account`], a shared
+/// and synchronized handle that can be attached to an allocator or used by itself. This is
+/// a build, use [`Self::into_account`] when ready.
+///
+/// Creating a budget allocates the budget tracking state as a small value in an
+/// [`Arc`](`alloc::sync::Arc`). It will always use the global allocator for this. All further
+/// operations, including on the [`Account`]  only increment and decrement its reference counts but
+/// do not allocate themselves except for deallocating the `Arc` when the last handle is dropped.
+///
+/// ## Usage
+///
+/// ```
+/// use budget_alloc::Budget;
+///
+/// let account = Budget::new(1 << 10).into_account();
+/// assert_eq!(account.fetch_remaining(), 1 << 10);
+/// ```
 pub struct Budget {
     /// An *owned* `Arc`.
     inner: Arc<BudgetInner>,
 }
 
 impl Budget {
+    /// Create a budget with an initial number of bytes.
+    ///
+    /// This will allocate a small number of bytes with the global allocator. No further bytes are
+    /// allocate with later methods unless explicitly indicated.
     pub fn new(ctr: usize) -> Self {
         Self {
             inner: Arc::new(BudgetInner {
@@ -290,6 +313,7 @@ impl Budget {
         }
     }
 
+    /// Modify the budgeted number of bytes.
     pub fn get_mut(&mut self) -> &mut usize {
         let ctr = &mut Arc::get_mut(&mut self.inner)
             .expect("Budget is always unshared")
