@@ -49,6 +49,7 @@ pub struct Account {
 }
 
 impl Account {
+    /// Create an allocator, budgeted with this account.
     pub fn with_alloc<A>(self, a: A) -> AccountAlloc<A>
     where
         A: Allocator,
@@ -65,7 +66,15 @@ impl Account {
     }
 
     /// Acquire some bytes from the budget without performing a memory allocation.
-    pub fn guard(&self, size: usize) -> Result<AccountGuard, AllocError> {
+    ///
+    /// Returns an `Err` if the request is larger than the remaining budget of if it is larger than
+    /// Rust allows for allocations. Otherwise, returns an [`AccountGuard`] that will release the
+    /// acquired bytes back to the budget when it is dropped.
+    ///
+    /// The guard retains the number of bytes of a successful allocation. This certifies that the
+    /// request would be a valid layout.
+    pub fn guard(&self, req: MemoryRequest) -> Result<AccountGuard, AllocError> {
+        let size = Layout::try_from(req)?.size();
         if self.budget.acquire_exact(size) {
             Ok(AccountGuard {
                 account: self.clone(),
@@ -76,12 +85,66 @@ impl Account {
         }
     }
 
-    /// Acquire some bytes from the budget without performing a memory allocation.
-    pub fn acquire_unguarded(&self, size: usize) -> Result<(), AllocError> {
-        self.budget.acquire_exact(size).ok_or(AllocError)
+    /// Steal some bytes from the budget.
+    ///
+    /// Returns an `Err` if the request is larger than the remaining budget of if it is larger than
+    /// Rust allows for allocations. This won't perform a memory allocation and also won't release
+    /// any memory back by itself. See [`Self::release_unguarded`].
+    ///
+    /// ## Usage
+    ///
+    /// ```
+    /// use budget_alloc::{Budget, MemoryRequest};
+    ///
+    /// let account = Budget::new(100).into_account();
+    /// let request = MemoryRequest::array::<u8>(50);
+    ///
+    /// let layout = account.acquire_unguarded(request).unwrap();
+    /// assert_eq!(layout.size(), 50);
+    /// assert_eq!(account.fetch_remaining(), 50);
+    /// ```
+    ///
+    /// ```
+    /// use budget_alloc::{Budget, MemoryRequest};
+    ///
+    /// let account = Budget::new(100).into_account();
+    /// let request = MemoryRequest::array::<u8>(150);
+    /// // Request larger than budget.
+    /// assert!(account.acquire_unguarded(request).is_err());
+    /// // Request larger than address space.
+    /// let request = MemoryRequest::array::<u8>(usize::MAX);
+    /// assert!(account.acquire_unguarded(request).is_err());
+    /// ```
+    pub fn acquire_unguarded(&self, req: MemoryRequest) -> Result<Layout, AllocError> {
+        let layout = Layout::try_from(req)?;
+        self.budget
+            .acquire_exact(layout.size())
+            .then_some(layout)
+            .ok_or(AllocError)
     }
 
     /// Release some previously acquired bytes.
+    ///
+    /// This makes no attempt to validate the size, or if it's been previously acquired correctly.
+    /// You should only call this with the number of bytes owned from [`Account::acquire_unguarded`]
+    /// or with the guarded bytes after [`AccountGuard::release`]. Otherwise, may increase the
+    /// budget arbitrarily (and potentially overflow it).
+    ///
+    /// ## Usage
+    ///
+    /// ```
+    /// use budget_alloc::{Budget, MemoryRequest};
+    ///
+    /// let account = Budget::new(100).into_account();
+    /// let request = MemoryRequest::array::<u8>(50);
+    ///
+    /// let layout = account.acquire_unguarded(request).unwrap();
+    /// assert_eq!(layout.size(), 50);
+    ///
+    /// // Later ..
+    /// account.release_unguarded(layout.size());
+    /// assert_eq!(account.fetch_remaining(), 100);
+    /// ```
     pub fn release_unguarded(&self, size: usize) {
         self.budget.release(size);
     }
