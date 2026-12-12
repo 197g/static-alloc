@@ -196,7 +196,15 @@ impl Drop for AccountGuard {
 }
 
 /// Enforces the budget of an [`Account`] before allocating from a wrapped allocator.
-pub struct AccountAlloc<A> {
+///
+/// ## Future extensions
+///
+/// This should derive [`AllocatorClone`](`core::alloc::AllocatorClone`) and
+/// [`StaticAllocator`](`core::alloc::StaticAllocator`) when those are stabilized. Since we do not
+/// influence drop order or allocator equivalence by proxying *all* calls related to existing
+/// allocations, both of these should be straightforward to justify.
+#[derive(Clone)]
+pub struct AccountAlloc<A: ?Sized> {
     account: Account,
     alloc: A,
 }
