@@ -55,6 +55,9 @@ use crate::sync::AtomicUsize;
 use alloc::sync::Arc;
 
 /// Shared access to some amount of memory, to be consumed for allocations.
+///
+/// This implements equality (and hashing) by verifying if two accounts refer to the same underlying
+/// budget.
 #[derive(Clone)]
 pub struct Account {
     budget: Arc<BudgetInner>,
@@ -159,6 +162,20 @@ impl Account {
     /// ```
     pub fn release_unguarded(&self, size: usize) {
         self.budget.release(size);
+    }
+}
+
+impl core::cmp::PartialEq for Account {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.budget, &other.budget)
+    }
+}
+
+impl core::cmp::Eq for Account {}
+
+impl core::hash::Hash for Account {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.budget).hash(state);
     }
 }
 
