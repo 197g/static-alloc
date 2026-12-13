@@ -55,6 +55,9 @@ use crate::sync::AtomicUsize;
 use alloc::sync::Arc;
 
 /// Shared access to some amount of memory, to be consumed for allocations.
+///
+/// This implements equality (and hashing) by verifying if two accounts refer to the same underlying
+/// budget.
 #[derive(Clone)]
 pub struct Account {
     budget: Arc<BudgetInner>,
@@ -162,6 +165,20 @@ impl Account {
     }
 }
 
+impl core::cmp::PartialEq for Account {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.budget, &other.budget)
+    }
+}
+
+impl core::cmp::Eq for Account {}
+
+impl core::hash::Hash for Account {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.budget).hash(state);
+    }
+}
+
 /// Own some amount of the memory budget, releasing it when dropped.
 pub struct AccountGuard {
     account: Account,
@@ -196,7 +213,15 @@ impl Drop for AccountGuard {
 }
 
 /// Enforces the budget of an [`Account`] before allocating from a wrapped allocator.
-pub struct AccountAlloc<A> {
+///
+/// ## Future extensions
+///
+/// This should derive [`AllocatorClone`](`core::alloc::AllocatorClone`) and
+/// [`StaticAllocator`](`core::alloc::StaticAllocator`) when those are stabilized. Since we do not
+/// influence drop order or allocator equivalence by proxying *all* calls related to existing
+/// allocations, both of these should be straightforward to justify.
+#[derive(Clone)]
+pub struct AccountAlloc<A: ?Sized> {
     account: Account,
     alloc: A,
 }
