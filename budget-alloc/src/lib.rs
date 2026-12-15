@@ -165,6 +165,14 @@ impl Account {
     }
 }
 
+impl core::fmt::Debug for Account {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Account")
+            .field("remaining", &self.fetch_remaining())
+            .finish()
+    }
+}
+
 impl core::cmp::PartialEq for Account {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.budget, &other.budget)
