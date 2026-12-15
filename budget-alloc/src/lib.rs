@@ -48,6 +48,7 @@ pub mod docs {
 
 use core::{
     alloc::{AllocError, Allocator, Layout},
+    ops::Range,
     ptr,
 };
 
@@ -90,14 +91,11 @@ impl Account {
     /// request would be a valid layout.
     pub fn guard(&self, req: MemoryRequest) -> Result<AccountGuard, AllocError> {
         let size = Layout::try_from(req)?.size();
-        if self.budget.acquire_exact(size) {
-            Ok(AccountGuard {
-                account: self.clone(),
-                size,
-            })
-        } else {
-            Err(AllocError)
-        }
+        self.budget.acquire_many(size).ok_or(AllocError)?;
+        Ok(AccountGuard {
+            account: self.clone(),
+            size,
+        })
     }
 
     /// Steal some bytes from the budget.
@@ -133,7 +131,7 @@ impl Account {
     pub fn acquire_unguarded(&self, req: MemoryRequest) -> Result<Layout, AllocError> {
         let layout = Layout::try_from(req)?;
         self.budget
-            .acquire_exact(layout.size())
+            .acquire_many(layout.size())
             .then_some(layout)
             .ok_or(AllocError)
     }
@@ -162,6 +160,64 @@ impl Account {
     /// ```
     pub fn release_unguarded(&self, size: usize) {
         self.budget.release(size);
+    }
+
+    /// Acquire some bytes, only if the shared budget at the time of acquisition is `budget`.
+    ///
+    /// This will never loop internally and instead allows a very weak but precise update of the
+    /// internal budget. Most useful if you're sure the account is currently not shared across
+    /// threads or synchronized externally, and you want to divide it into precise pieces.
+    ///
+    /// ## Usage
+    ///
+    /// ```
+    /// use budget_alloc::{Budget, MemoryRequest};
+    ///
+    /// let account = Budget::new(100).into_account();
+    /// let request = MemoryRequest::array::<u8>(50);
+    ///
+    /// let layout = account.acquire_exchange(request, 100).unwrap();
+    /// assert_eq!(layout.owned_bytes(), 50);
+    /// assert_eq!(account.fetch_remaining(), 50);
+    /// ```
+    ///
+    /// However, this will fail:
+    ///
+    /// ```
+    /// use budget_alloc::{Budget, MemoryRequest};
+    ///
+    /// let account = Budget::new(100).into_account();
+    /// let request = MemoryRequest::array::<u8>(50);
+    ///
+    /// // Acquire a single bytes concurrently.
+    /// let _ =account.acquire_unguarded(MemoryRequest::new::<u8>()).unwrap();
+    ///
+    /// // Fails, as budget is no longer 100.
+    /// assert!(account.acquire_exchange(request, 100).is_err());
+    /// assert_eq!(account.fetch_remaining(), 99);
+    /// ```
+    pub fn acquire_exchange(
+        &self,
+        req: MemoryRequest,
+        budget: usize,
+    ) -> Result<AccountGuard, AllocError> {
+        let size = Layout::try_from(req)?.size();
+        let remain = budget.strict_sub(size);
+        self.budget
+            .acquire_exchange(remain..budget)
+            .ok_or(AllocError)?;
+        Ok(AccountGuard {
+            account: self.clone(),
+            size,
+        })
+    }
+}
+
+impl core::fmt::Debug for Account {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Account")
+            .field("remaining", &self.fetch_remaining())
+            .finish()
     }
 }
 
@@ -247,7 +303,7 @@ where
     fn allocate(&self, layout: Layout) -> Result<ptr::NonNull<[u8]>, AllocError> {
         let size = layout.size();
 
-        if !self.account.budget.acquire_exact(size) {
+        if !self.account.budget.acquire_many(size) {
             return Err(AllocError);
         }
 
@@ -276,7 +332,7 @@ struct BudgetInner {
 }
 
 impl BudgetInner {
-    pub(crate) fn acquire_exact(&self, size: usize) -> bool {
+    pub(crate) fn acquire_many(&self, size: usize) -> bool {
         let mut old = self.ctr.load(core::sync::atomic::Ordering::Relaxed);
         loop {
             let Some(new) = old.checked_sub(size) else {
@@ -293,6 +349,17 @@ impl BudgetInner {
                 Err(x) => old = x,
             }
         }
+    }
+
+    pub(crate) fn acquire_exchange(&self, size: Range<usize>) -> bool {
+        self.ctr
+            .compare_exchange(
+                size.end,
+                size.start,
+                core::sync::atomic::Ordering::Relaxed,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
     }
 
     fn release(&self, size: usize) {
