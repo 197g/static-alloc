@@ -1,6 +1,6 @@
 [package]
 name = "budget-alloc"
-version = "0.1.0"
+version = "0.1.1"
 description = "Allocators with a limited budget"
 edition = "2024"
 documentation = "https://docs.rs/budget-alloc"
