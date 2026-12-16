@@ -276,7 +276,7 @@ impl Drop for AccountGuard {
 /// [`StaticAllocator`](`core::alloc::StaticAllocator`) when those are stabilized. Since we do not
 /// influence drop order or allocator equivalence by proxying *all* calls related to existing
 /// allocations, both of these should be straightforward to justify.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct AccountAlloc<A: ?Sized> {
     account: Account,
     alloc: A,
@@ -416,6 +416,14 @@ impl Budget {
     /// Use this budget as an account, that can be cloned.
     pub fn into_account(self) -> Account {
         Account { budget: self.inner }
+    }
+}
+
+impl core::fmt::Debug for Budget {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("Budget")
+            .field(&self.inner.ctr.load(core::sync::atomic::Ordering::Relaxed))
+            .finish()
     }
 }
 
